@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import websockets
 import firebase_admin
 from firebase_admin import credentials, db
@@ -35,24 +36,45 @@ except Exception as e:
     print(f"Peringatan inisialisasi Firebase: {type(e).__name__}: {e}", flush=True)
 
 
+def _normalisasi_key(nama: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", nama.lower())
+
+
 def ambil_semua_sensor():
     if not FIREBASE_READY:
         raise RuntimeError(
             f"Firebase belum siap. Periksa secret FIREBASE_DB_URL (saat ini: '{FIREBASE_DB_URL}')."
         )
 
-    data = db.reference("Live_data").get()
-    if not isinstance(data, dict):
-        data = {}
+    data = db.reference("Live_data", url=FIREBASE_DB_URL).get()
+    print(f"Isi mentah Live_data dari Firebase: {data}", flush=True)
 
-    return {
-        "detak_jantung": data.get("detak_jantung", 0),
-        "kadar_oksigen": data.get("kadar_oksigen", 0),
-        "kelembaban_udara": data.get("kelembaban_udara", 0),
-        "kualitas_udara": data.get("kualitas_udara", 0),
-        "suhu_ruangan": data.get("suhu_ruangan", 0),
-        "suhu_tubuh": data.get("suhu_tubuh", 0),
-    }
+    if not isinstance(data, dict):
+        return {}
+
+    # Jika di dalam Live_data ada 1 sub-node dict (misalnya ID perangkat), masuk ke dalamnya
+    if len(data) == 1:
+        nilai_tunggal = next(iter(data.values()))
+        if isinstance(nilai_tunggal, dict):
+            data = nilai_tunggal
+
+    peta_data = {_normalisasi_key(str(k)): v for k, v in data.items()}
+
+    target_keys = [
+        "detak_jantung",
+        "kadar_oksigen",
+        "kelembaban_udara",
+        "kualitas_udara",
+        "suhu_ruangan",
+        "suhu_tubuh",
+    ]
+
+    hasil = {}
+    for key in target_keys:
+        val = peta_data.get(_normalisasi_key(key))
+        hasil[key] = "tidak ada data" if val is None else val
+
+    return hasil
 
 
 def buat_respon_mcp(msg_id, result):
