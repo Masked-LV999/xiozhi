@@ -23,14 +23,24 @@ def muat_konfigurasi():
 
 
 MCP_WSS_URL, FIREBASE_DB_URL, FIREBASE_SERVICE_ACCOUNT = muat_konfigurasi()
+FIREBASE_READY = False
 
-if not firebase_admin._apps:
-    cred = credentials.Certificate(FIREBASE_SERVICE_ACCOUNT)
-    firebase_admin.initialize_app(cred, {"databaseURL": FIREBASE_DB_URL})
+try:
+    if not firebase_admin._apps:
+        cred = credentials.Certificate(FIREBASE_SERVICE_ACCOUNT)
+        firebase_admin.initialize_app(cred, {"databaseURL": FIREBASE_DB_URL})
+    FIREBASE_READY = True
     print("Firebase Admin berhasil diinisialisasi.", flush=True)
+except Exception as e:
+    print(f"Peringatan inisialisasi Firebase: {type(e).__name__}: {e}", flush=True)
 
 
 def ambil_semua_sensor():
+    if not FIREBASE_READY:
+        raise RuntimeError(
+            f"Firebase belum siap. Periksa secret FIREBASE_DB_URL (saat ini: '{FIREBASE_DB_URL}')."
+        )
+
     data = db.reference("Live_data").get()
     if not isinstance(data, dict):
         data = {}
@@ -50,6 +60,17 @@ def buat_respon_mcp(msg_id, result):
         "jsonrpc": "2.0",
         "id": msg_id,
         "result": result,
+    })
+
+
+def buat_error_mcp(msg_id, kode, pesan_error):
+    return json.dumps({
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "error": {
+            "code": kode,
+            "message": pesan_error,
+        },
     })
 
 
@@ -93,19 +114,23 @@ async def tangani_pesan(ws, raw_msg):
         params = pesan.get("params") or {}
         nama_tool = params.get("name")
         if nama_tool == "baca_semua_sensor":
-            data_sensor = ambil_semua_sensor()
-            teks = (
-                f"Detak jantung: {data_sensor['detak_jantung']}, "
-                f"Kadar oksigen: {data_sensor['kadar_oksigen']}, "
-                f"Kelembaban udara: {data_sensor['kelembaban_udara']}, "
-                f"Kualitas udara: {data_sensor['kualitas_udara']}, "
-                f"Suhu ruangan: {data_sensor['suhu_ruangan']}, "
-                f"Suhu tubuh: {data_sensor['suhu_tubuh']}."
-            )
-            await ws.send(buat_respon_mcp(msg_id, {
-                "content": [{"type": "text", "text": teks}]
-            }))
-            print(f"Data sensor terkirim: {teks}", flush=True)
+            try:
+                data_sensor = ambil_semua_sensor()
+                teks = (
+                    f"Detak jantung: {data_sensor['detak_jantung']}, "
+                    f"Kadar oksigen: {data_sensor['kadar_oksigen']}, "
+                    f"Kelembaban udara: {data_sensor['kelembaban_udara']}, "
+                    f"Kualitas udara: {data_sensor['kualitas_udara']}, "
+                    f"Suhu ruangan: {data_sensor['suhu_ruangan']}, "
+                    f"Suhu tubuh: {data_sensor['suhu_tubuh']}."
+                )
+                await ws.send(buat_respon_mcp(msg_id, {
+                    "content": [{"type": "text", "text": teks}]
+                }))
+                print(f"Data sensor terkirim: {teks}", flush=True)
+            except Exception as e:
+                print(f"Gagal membaca sensor Firebase: {type(e).__name__}: {e}", flush=True)
+                await ws.send(buat_error_mcp(msg_id, -32000, f"Gagal baca Firebase: {e}"))
 
 
 async def jalankan_bridge():
@@ -114,8 +139,9 @@ async def jalankan_bridge():
             print("Menghubungkan ke MCP WebSocket Xiaozhi...", flush=True)
             async with websockets.connect(
                 MCP_WSS_URL,
-                ping_interval=20,
-                ping_timeout=20,
+                ping_interval=30,
+                ping_timeout=30,
+                close_timeout=10,
             ) as ws:
                 print("Terhubung ke MCP WebSocket Xiaozhi", flush=True)
                 async for raw_msg in ws:
@@ -123,9 +149,9 @@ async def jalankan_bridge():
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            print(f"Koneksi/proses terganggu: {type(e).__name__}: {e}", flush=True)
-            print("Mencoba sambung ulang dalam 5 detik...", flush=True)
-            await asyncio.sleep(5)
+            print(f"Koneksi WebSocket terputus: {type(e).__name__}: {e}", flush=True)
+            print("Mencoba sambung ulang dalam 3 detik...", flush=True)
+            await asyncio.sleep(3)
 
 
 if __name__ == "__main__":
