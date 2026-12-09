@@ -10,7 +10,7 @@ from firebase_admin import credentials, db
 SENSOR_KEYS = [
     "detak_jantung",
     "kadar_oksigen",
-    "kelembaban_udara",
+    "kelembapan_udara",
     "kualitas_udara",
     "suhu_ruangan",
     "suhu_tubuh",
@@ -154,7 +154,7 @@ async def tangani_pesan(ws, raw_msg):
                 {
                     "name": "baca_semua_sensor",
                     "description": (
-                        "Membaca data detak jantung, kadar oksigen, kelembaban udara, "
+                        "Membaca data detak jantung, kadar oksigen, kelembapan udara, "
                         "kualitas udara, suhu ruangan, dan suhu tubuh dari Firebase."
                     ),
                     "inputSchema": {"type": "object", "properties": {}},
@@ -175,7 +175,7 @@ async def tangani_pesan(ws, raw_msg):
                 teks = (
                     f"Detak jantung: {data_sensor['detak_jantung']}, "
                     f"Kadar oksigen: {data_sensor['kadar_oksigen']}, "
-                    f"Kelembaban udara: {data_sensor['kelembaban_udara']}, "
+                    f"Kelembapan udara: {data_sensor['kelembapan_udara']}, "
                     f"Kualitas udara: {data_sensor['kualitas_udara']}, "
                     f"Suhu ruangan: {data_sensor['suhu_ruangan']}, "
                     f"Suhu tubuh: {data_sensor['suhu_tubuh']}."
