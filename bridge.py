@@ -7,6 +7,20 @@ import firebase_admin
 from firebase_admin import credentials, db
 
 
+SENSOR_KEYS = [
+    "detak_jantung",
+    "kadar_oksigen",
+    "kelembaban_udara",
+    "kualitas_udara",
+    "suhu_ruangan",
+    "suhu_tubuh",
+]
+
+
+def _normalisasi_key(nama: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(nama).lower())
+
+
 def muat_konfigurasi():
     mcp_wss_url = os.environ.get("MCP_WSS_URL", "").strip()
     firebase_db_url = os.environ.get("FIREBASE_DB_URL", "").strip()
@@ -14,13 +28,25 @@ def muat_konfigurasi():
 
     if not mcp_wss_url:
         raise ValueError("Secret MCP_WSS_URL kosong atau belum diatur.")
+    if not (mcp_wss_url.startswith("wss://") or mcp_wss_url.startswith("ws://")):
+        raise ValueError("Secret MCP_WSS_URL harus diawali wss:// atau ws://.")
+
     if not firebase_db_url:
         raise ValueError("Secret FIREBASE_DB_URL kosong atau belum diatur.")
+    if not (firebase_db_url.startswith("https://") or firebase_db_url.startswith("http://")):
+        raise ValueError(
+            "Secret FIREBASE_DB_URL tidak valid (harus diawali https://). "
+            "Periksa isi Secret FIREBASE_DB_URL tanpa tanda kutip atau spasi."
+        )
+
     if not raw_service_account:
         raise ValueError("Secret FIREBASE_SERVICE_ACCOUNT kosong atau belum diatur.")
 
     service_account = json.loads(raw_service_account)
-    return mcp_wss_url, firebase_db_url, service_account
+    if not isinstance(service_account, dict):
+        raise ValueError("Secret FIREBASE_SERVICE_ACCOUNT harus berupa objek JSON valid.")
+
+    return mcp_wss_url, firebase_db_url.rstrip("/"), service_account
 
 
 MCP_WSS_URL, FIREBASE_DB_URL, FIREBASE_SERVICE_ACCOUNT = muat_konfigurasi()
@@ -36,43 +62,44 @@ except Exception as e:
     print(f"Peringatan inisialisasi Firebase: {type(e).__name__}: {e}", flush=True)
 
 
-def _normalisasi_key(nama: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", nama.lower())
+def _ekstrak_dict_sensor(raw_data):
+    if not isinstance(raw_data, dict):
+        return {}
+
+    # Jika di dalam node hanya ada 1 child dict (misalnya ID perangkat), masuk ke dalamnya
+    if len(raw_data) == 1:
+        nilai_tunggal = next(iter(raw_data.values()))
+        if isinstance(nilai_tunggal, dict):
+            return nilai_tunggal
+
+    return raw_data
 
 
 def ambil_semua_sensor():
     if not FIREBASE_READY:
         raise RuntimeError(
-            f"Firebase belum siap. Periksa secret FIREBASE_DB_URL (saat ini: '{FIREBASE_DB_URL}')."
+            "Firebase belum siap. Periksa Secret FIREBASE_DB_URL dan FIREBASE_SERVICE_ACCOUNT."
         )
 
     data = db.reference("Live_data", url=FIREBASE_DB_URL).get()
     print(f"Isi mentah Live_data dari Firebase: {data}", flush=True)
 
-    if not isinstance(data, dict):
-        return {}
+    if data is None:
+        root_data = db.reference("/", url=FIREBASE_DB_URL).get()
+        print(f"Isi root database Firebase: {root_data}", flush=True)
+        if isinstance(root_data, dict):
+            for k, v in root_data.items():
+                if _normalisasi_key(k) == "livedata" and isinstance(v, dict):
+                    data = v
+                    break
 
-    # Jika di dalam Live_data ada 1 sub-node dict (misalnya ID perangkat), masuk ke dalamnya
-    if len(data) == 1:
-        nilai_tunggal = next(iter(data.values()))
-        if isinstance(nilai_tunggal, dict):
-            data = nilai_tunggal
-
-    peta_data = {_normalisasi_key(str(k)): v for k, v in data.items()}
-
-    target_keys = [
-        "detak_jantung",
-        "kadar_oksigen",
-        "kelembaban_udara",
-        "kualitas_udara",
-        "suhu_ruangan",
-        "suhu_tubuh",
-    ]
+    dict_sensor = _ekstrak_dict_sensor(data)
+    peta_data = {_normalisasi_key(k): v for k, v in dict_sensor.items()}
 
     hasil = {}
-    for key in target_keys:
+    for key in SENSOR_KEYS:
         val = peta_data.get(_normalisasi_key(key))
-        hasil[key] = "tidak ada data" if val is None else val
+        hasil[key] = "tidak ada data" if val is None or val == "" else val
 
     return hasil
 
@@ -109,7 +136,11 @@ async def tangani_pesan(ws, raw_msg):
     method = pesan.get("method")
     msg_id = pesan.get("id")
 
-    if method == "initialize" and msg_id is not None:
+    # Notifikasi JSON-RPC tidak memiliki "id"
+    if msg_id is None:
+        return
+
+    if method == "initialize":
         await ws.send(buat_respon_mcp(msg_id, {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
@@ -117,7 +148,7 @@ async def tangani_pesan(ws, raw_msg):
         }))
         print("Balasan initialize dikirim.", flush=True)
 
-    elif method == "tools/list" and msg_id is not None:
+    elif method == "tools/list":
         await ws.send(buat_respon_mcp(msg_id, {
             "tools": [
                 {
@@ -132,9 +163,12 @@ async def tangani_pesan(ws, raw_msg):
         }))
         print("Daftar tool dikirim ke Xiaozhi.", flush=True)
 
-    elif method == "tools/call" and msg_id is not None:
-        params = pesan.get("params") or {}
+    elif method == "tools/call":
+        params = pesan.get("params")
+        if not isinstance(params, dict):
+            params = {}
         nama_tool = params.get("name")
+
         if nama_tool == "baca_semua_sensor":
             try:
                 data_sensor = ambil_semua_sensor()
@@ -153,6 +187,8 @@ async def tangani_pesan(ws, raw_msg):
             except Exception as e:
                 print(f"Gagal membaca sensor Firebase: {type(e).__name__}: {e}", flush=True)
                 await ws.send(buat_error_mcp(msg_id, -32000, f"Gagal baca Firebase: {e}"))
+        else:
+            await ws.send(buat_error_mcp(msg_id, -32601, f"Tool tidak dikenal: {nama_tool}"))
 
 
 async def jalankan_bridge():
